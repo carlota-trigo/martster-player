@@ -263,13 +263,40 @@ async function play(track) {
   const min = Math.min(10000, max);                             // ni empiece en el silencio inicial
   const pos = Math.floor(min + Math.random() * (max - min));
 
-  await api('/me/player/play?device_id=' + encodeURIComponent(dev.id), {
+  const did = encodeURIComponent(dev.id);
+  await api('/me/player/play?device_id=' + did, {
     method: 'PUT', body: JSON.stringify({ uris: [track.uri], position_ms: pos }),
   });
+  // La app de Spotify del móvil a veces ignora position_ms y empieza desde 0:
+  // esperamos a que la canción esté sonando y saltamos al punto elegido.
+  await seekTo(did, track.uri, pos);
   current = track;
-  say('reveal', ''); say('playMsg', 'Sonando en: ' + dev.name);
+  const mm = Math.floor(pos / 60000), ss = String(Math.floor(pos / 1000) % 60).padStart(2, '0');
+  say('reveal', ''); say('playMsg', `Sonando en ${dev.name} · desde el ${mm}:${ss}`);
   show('play');
   countdown(clip);
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function seekTo(did, uri, pos) {
+  for (let i = 0; i < 6; i++) {
+    await sleep(i === 0 ? 350 : 500);
+    let st = null;
+    try { st = await api('/me/player'); } catch {}
+    const ready = st && st.item && st.item.uri === uri;
+    if (ready && Math.abs((st.progress_ms || 0) - pos) < 4000) return;   // ya está donde toca
+    if (ready || i >= 2) {
+      try { await api(`/me/player/seek?position_ms=${pos}&device_id=${did}`, { method: 'PUT' }); } catch {}
+      if (ready) {
+        await sleep(400);
+        try {
+          const st2 = await api('/me/player');
+          if (st2 && st2.item && st2.item.uri === uri && Math.abs((st2.progress_ms || 0) - pos) < 4000) return;
+        } catch {}
+      }
+    }
+  }
 }
 
 function countdown(ms) {
