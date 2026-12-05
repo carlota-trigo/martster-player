@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0b12">
+<title>Martster</title>
+<style>
+  :root{--bg:#0b0b12;--pink:#ff3b6b;--cyan:#5fe1ff;--txt:#f3f3f7;--mut:#9a9ab0}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+       min-height:100dvh;display:flex;flex-direction:column;align-items:center;padding:28px 16px 40px}
+  h1{font-weight:300;letter-spacing:.08em;color:#fff;margin:6px 0 4px;font-size:46px;
+     text-shadow:0 0 4px var(--pink),0 0 14px var(--pink),0 0 28px var(--pink)}
+  .sub{color:var(--txt);opacity:.85;letter-spacing:.22em;font-size:12px;margin-bottom:26px}
+  .card{width:100%;max-width:420px;border:2px solid var(--cyan);border-radius:24px;padding:20px;text-align:center;
+        box-shadow:0 0 14px rgba(95,225,255,.35),inset 0 0 14px rgba(95,225,255,.12)}
+  button{appearance:none;border:0;border-radius:999px;padding:16px 22px;font-size:18px;font-weight:600;cursor:pointer;
+         background:var(--pink);color:#fff;width:100%;margin-top:12px;box-shadow:0 0 16px rgba(255,59,107,.45)}
+  button.sec{background:transparent;border:1.5px solid #44445a;color:var(--txt);box-shadow:none;font-size:15px;padding:12px}
+  .row{display:flex;gap:10px}.row button{flex:1}
+  video{width:100%;border-radius:16px;background:#000;aspect-ratio:1;object-fit:cover;display:block}
+  .ring{width:190px;height:190px;margin:6px auto 4px;position:relative}
+  .ring svg{transform:rotate(-90deg)}
+  .ring .n{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:60px;font-weight:200}
+  .msg{color:var(--mut);min-height:1.4em;margin-top:12px;line-height:1.4}
+  .reveal{font-size:17px;margin-top:10px;min-height:1.4em}
+  .reveal b{color:var(--cyan)}
+  input{width:100%;padding:14px;border-radius:12px;border:1px solid #333;background:#15151f;color:#fff;font-size:15px}
+  p{line-height:1.45}
+  .foot{margin-top:22px;font-size:13px;color:var(--mut)}
+  .foot a{color:var(--mut)}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+  <h1>MARTSTER</h1>
+  <div class="sub">ESCANEA Y DALE AL PLAY</div>
+
+  <!-- 1. Configuración inicial: Client ID de Spotify -->
+  <section id="setup" class="card hidden">
+    <p>Pega el <b>Client ID</b> de tu app de Spotify Developer.</p>
+    <input id="cid" placeholder="Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="saveCid">Guardar</button>
+    <p class="msg">Redirect URI que debes poner en Spotify:<br><code id="redir"></code></p>
+  </section>
+
+  <!-- 2. Login -->
+  <section id="login" class="card hidden">
+    <p>Conecta tu Spotify Premium para que suene la música.</p>
+    <button id="loginBtn">Entrar con Spotify</button>
+    <div class="msg" id="loginMsg"></div>
+  </section>
+
+  <!-- 3. Escanear -->
+  <section id="scan" class="card hidden">
+    <video id="video" class="hidden" playsinline muted></video>
+    <button id="scanBtn">Escanear carta</button>
+    <button id="cancelScan" class="sec hidden">Cancelar</button>
+    <div class="msg" id="scanMsg">Abre Spotify en el móvil o en el altavoz antes de empezar.</div>
+  </section>
+
+  <!-- 4. Sonando -->
+  <section id="play" class="card hidden">
+    <div class="ring">
+      <svg width="190" height="190" viewBox="0 0 190 190">
+        <circle cx="95" cy="95" r="84" fill="none" stroke="#22222e" stroke-width="10"/>
+        <circle id="arc" cx="95" cy="95" r="84" fill="none" stroke="var(--pink)" stroke-width="10"
+                stroke-linecap="round" stroke-dasharray="527.8" stroke-dashoffset="0"
+                style="filter:drop-shadow(0 0 6px var(--pink))"/>
+      </svg>
+      <div class="n" id="count">20</div>
+    </div>
+    <div class="reveal" id="reveal"></div>
+    <button id="nextBtn">Siguiente carta</button>
+    <div class="row">
+      <button class="sec" id="againBtn">Otro trozo</button>
+      <button class="sec" id="stopBtn">Parar</button>
+    </div>
+    <button class="sec" id="revealBtn">Ver canción</button>
+    <div class="msg" id="playMsg"></div>
+  </section>
+
+  <div class="foot"><a href="#" id="resetLink">Cerrar sesión / cambiar Client ID</a></div>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+const CLIP_SECONDS = 20;
+const REDIRECT = location.origin + location.pathname;
+const SCOPES = 'user-modify-playback-state user-read-playback-state';
+const $ = id => document.getElementById(id);
+
+// localStorage puede fallar en algunos navegadores: siempre con try/catch
+const store = {
+  get: k => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  del: k => { try { localStorage.removeItem(k); } catch {} },
+};
+const clientId = () => store.get('martster_cid');
+
+function show(view) {
+  for (const s of ['setup', 'login', 'scan', 'play']) $(s).classList.toggle('hidden', s !== view);
+}
+const say = (id, text) => { $(id).textContent = text || ''; };
+
+/* ---------- Spotify: login con PKCE (sin servidor) ---------- */
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+async function login() {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(64)));
+  store.set('martster_verifier', verifier);
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const p = new URLSearchParams({
+    client_id: clientId(), response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES,
+    code_challenge_method: 'S256', code_challenge: challenge,
+  });
+  location.href = 'https://accounts.spotify.com/authorize?' + p;
+}
+
+async function tokenRequest(body) {
+  const r = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId(), ...body }),
+  });
+  if (!r.ok) throw new Error('token ' + r.status);
+  const j = await r.json();
+  store.set('martster_access', j.access_token);
+  if (j.refresh_token) store.set('martster_refresh', j.refresh_token);
+  store.set('martster_exp', String(Date.now() + (j.expires_in - 60) * 1000));
+}
+
+async function token() {
+  if (store.get('martster_access') && Date.now() < +store.get('martster_exp')) return store.get('martster_access');
+  if (store.get('martster_refresh')) {
+    try {
+      await tokenRequest({ grant_type: 'refresh_token', refresh_token: store.get('martster_refresh') });
+      return store.get('martster_access');
+    } catch {}
+  }
+  const e = new Error('login'); e.status = 401; throw e;
+}
+
+async function api(path, opt = {}) {
+  const r = await fetch('https://api.spotify.com/v1' + path, {
+    ...opt, headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' },
+  });
+  if (r.status === 204) return null;
+  const text = await r.text();
+  let j = null; try { j = text ? JSON.parse(text) : null; } catch {}
+  if (!r.ok) {
+    const e = new Error((j && j.error && (j.error.message || j.error.reason)) || ('HTTP ' + r.status));
+    e.status = r.status; throw e;
+  }
+  return j;
+}
+
+/* ---------- Escáner QR ---------- */
+let stream = null, raf = null;
+
+async function startScan() {
+  say('scanMsg', '');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch {
+    return say('scanMsg', 'No puedo usar la cámara. Revisa el permiso de cámara del navegador.');
+  }
+  const v = $('video');
+  v.srcObject = stream; v.classList.remove('hidden');
+  $('scanBtn').classList.add('hidden'); $('cancelScan').classList.remove('hidden');
+  await v.play();
+  const c = document.createElement('canvas');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const tick = () => {
+    if (v.readyState >= 2 && v.videoWidth) {
+      c.width = 480; c.height = Math.round(480 * v.videoHeight / v.videoWidth);
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      const res = jsQR(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+      if (res && res.data) { stopScan(); if (navigator.vibrate) navigator.vibrate(60); onCode(res.data); return; }
+    }
+    raf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+function stopScan() {
+  cancelAnimationFrame(raf);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  $('video').classList.add('hidden');
+  $('scanBtn').classList.remove('hidden'); $('cancelScan').classList.add('hidden');
+}
+
+/* ---------- De la carta a la canción ---------- */
+const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/\(.*?\)|\[.*?\]| - .*$/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+function pickTrack(items, title) {
+  if (!items || !items.length) return null;
+  if (title) {
+    const t = norm(title);
+    const exact = items.find(x => norm(x.name) === t) || items.find(x => norm(x.name).startsWith(t) || t.startsWith(norm(x.name)));
+    if (exact) return exact;
+  }
+  return items[0];
+}
+
+async function searchTrack(info) {
+  const tries = [];
+  if (info.title && info.artist) tries.push(`track:"${info.title}" artist:"${info.artist}"`);
+  if (info.title && info.artist) tries.push(`${info.title} ${info.artist}`);
+  if (info.query) tries.push(info.query);
+  for (const q of tries) {
+    const s = await api('/search?type=track&limit=10&q=' + encodeURIComponent(q));
+    const t = pickTrack(s && s.tracks && s.tracks.items, info.title);
+    if (t) return t;
+  }
+  return null;
+}
+
+const slim = t => ({ uri: t.uri, duration_ms: t.duration_ms, name: t.name,
+                     artist: (t.artists || []).map(a => a.name).join(', ') });
+
+async function onCode(text) {
+  const hitify = text.match(/hitify\.app\/(?:[a-z]{2}\/)?p\/([A-Za-z0-9_-]+)/i);
+  const spotify = text.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([A-Za-z0-9]+)/i);
+  if (!hitify && !spotify) return say('scanMsg', 'Ese QR no parece de una carta. Prueba otra vez.');
+  say('scanMsg', 'Buscando la canción…');
+  try {
+    let track;
+    if (spotify) {
+      track = slim(await api('/tracks/' + spotify[1]));
+    } else {
+      const code = hitify[1];
+      let cache = {}; try { cache = JSON.parse(store.get('martster_cards') || '{}'); } catch {}
+      track = cache[code];
+      if (!track) {
+        const r = await fetch('/.netlify/functions/card?code=' + encodeURIComponent(code));
+        const info = await r.json().catch(() => ({}));
+        if (!r.ok) throw Object.assign(new Error('card'), { kind: 'card', detail: info.error });
+        const found = await searchTrack(info);
+        if (!found) throw Object.assign(new Error('nf'), { kind: 'notfound' });
+        track = slim(found);
+        cache[code] = track; store.set('martster_cards', JSON.stringify(cache));
+      }
+    }
+    await play(track);
+  } catch (e) { handleError(e, 'scanMsg'); }
+}
+
+/* ---------- Reproducir 20 s aleatorios ---------- */
+let current = null, timer = null, ticker = null;
+
+async function play(track) {
+  const d = await api('/me/player/devices');
+  const devs = (d && d.devices) || [];
+  const dev = devs.find(x => x.is_active) || devs.find(x => x.type === 'Smartphone') || devs[0];
+  if (!dev) throw Object.assign(new Error('nodev'), { kind: 'nodev' });
+
+  const clip = CLIP_SECONDS * 1000;
+  const max = Math.max(0, track.duration_ms - clip - 5000);   // que no se corte al final
+  const min = Math.min(10000, max);                             // ni empiece en el silencio inicial
+  const pos = Math.floor(min + Math.random() * (max - min));
+
+  await api('/me/player/play?device_id=' + encodeURIComponent(dev.id), {
+    method: 'PUT', body: JSON.stringify({ uris: [track.uri], position_ms: pos }),
+  });
+  current = track;
+  say('reveal', ''); say('playMsg', 'Sonando en: ' + dev.name);
+  show('play');
+  countdown(clip);
+}
+
+function countdown(ms) {
+  clearTimeout(timer); clearInterval(ticker);
+  const end = Date.now() + ms, arc = $('arc'), L = 527.8;
+  const draw = () => {
+    const left = Math.max(0, end - Date.now());
+    $('count').textContent = Math.ceil(left / 1000);
+    arc.style.strokeDashoffset = String(L * (1 - left / ms));
+    if (left <= 0) clearInterval(ticker);
+  };
+  draw(); ticker = setInterval(draw, 100);
+  timer = setTimeout(pause, ms);
+}
+
+async function pause() {
+  clearTimeout(timer); clearInterval(ticker);
+  $('count').textContent = '0'; $('arc').style.strokeDashoffset = '527.8';
+  try { await api('/me/player/pause', { method: 'PUT' }); } catch {}
+}
+
+function handleError(e, where) {
+  if (e.status === 401) { show('login'); return say('loginMsg', 'Vuelve a entrar con Spotify.'); }
+  if (e.kind === 'nodev') return say(where, 'No encuentro ningún Spotify abierto. Abre Spotify en el móvil o el altavoz, pon algo y páusalo, y vuelve a escanear.');
+  if (e.kind === 'card') return say(where, 'No he podido leer la carta en Hitify' + (e.detail ? ' (' + e.detail + ')' : '') + '.');
+  if (e.kind === 'notfound') return say(where, 'No encuentro esa canción en Spotify.');
+  if (e.status === 403) return say(where, 'Spotify no deja reproducir: hace falta Premium y que tu cuenta esté en la app de Developer.');
+  if (e.status === 404) return say(where, 'Spotify no encuentra el dispositivo. Abre la app de Spotify y prueba otra vez.');
+  say(where, 'Algo ha fallado: ' + e.message);
+}
+
+/* ---------- Botones ---------- */
+$('redir').textContent = REDIRECT;
+$('saveCid').onclick = () => {
+  const v = $('cid').value.trim();
+  if (!/^[a-f0-9]{32}$/i.test(v)) return alert('Ese Client ID no parece válido (son 32 caracteres).');
+  store.set('martster_cid', v); show('login');
+};
+$('loginBtn').onclick = login;
+$('scanBtn').onclick = startScan;
+$('cancelScan').onclick = stopScan;
+$('stopBtn').onclick = pause;
+$('againBtn').onclick = () => current && play(current).catch(e => handleError(e, 'playMsg'));
+$('revealBtn').onclick = () => {
+  if (!current) return;
+  const b = document.createElement('b'); b.textContent = current.name;
+  $('reveal').replaceChildren(b, document.createTextNode(' · ' + current.artist));
+};
+$('nextBtn').onclick = async () => { await pause(); show('scan'); say('scanMsg', ''); startScan(); };
+$('resetLink').onclick = e => {
+  e.preventDefault();
+  if (!confirm('¿Cerrar sesión y borrar el Client ID guardado?')) return;
+  ['martster_cid', 'martster_access', 'martster_refresh', 'martster_exp', 'martster_verifier'].forEach(store.del);
+  location.reload();
+};
+
+/* ---------- Arranque ---------- */
+(async function init() {
+  const q = new URLSearchParams(location.search);
+  if (q.get('code') && clientId()) {
+    try {
+      await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'),
+                           redirect_uri: REDIRECT, code_verifier: store.get('martster_verifier') });
+    } catch { say('loginMsg', 'No se pudo iniciar sesión. Prueba otra vez.'); }
+    history.replaceState(null, '', REDIRECT);
+  }
+  if (!clientId()) return show('setup');
+  try { await token(); show('scan'); } catch { show('login'); }
+})();
+</script>
+</body>
+</html>
